@@ -1,7 +1,7 @@
 ---
 name: job-is-your-life
-description: "Notion board status reporter for 'Job is your life' database — queries MainData, reports Working/To Do/Done counts by team and status."
-version: 1.3.0
+description: "Notion board status reporter + card management for 'Job is your life' database — queries MainData, reports status, creates cards, manages deadlines."
+version: 1.5.0
 author: DK
 license: MIT
 platforms: [linux, macos, windows]
@@ -111,6 +111,7 @@ for t in ["DK", "Hoop", "JJ"]:
 - To Do (📋) — รอทำ
 - Done (✅) — เสร็จแล้ว
 - Backlog (📦) — เก็บไว้ก่อน
+- In Review (🟠) — รอตรวจสอบ
 
 ## Column IDs (reference)
 
@@ -135,3 +136,112 @@ git clone -b master-skill https://github.com/Klaichit/dk-skill.git ~/.hermes/ski
 - Property `วันครบกำหนด` can be `None` — always guard with `safe_get()` before accessing `.get()`
 - Status properties use `status:{name}` filter shape, NOT `select:{equals}` — the API returns 0 results silently if you get this wrong
 - Date filter: use `on_or_before` / `on_or_after`, NOT `less_than_or_equal_to` (doesn't exist in this API version)
+
+## Card Creation Command
+
+When user says "CC/ชื่อCard/กลุ่มงาน" (e.g. "CC/VFX_Test/JJ"), create a new card:
+
+```
+CC/VFX StillBorn Tackle/JJ  →  Name: "VFX StillBorn Tackle", กลุ่มงาน: "JJ", สถานะ: "To Do"
+```
+
+Split by `/` — format: `CC/ชื่อCard/กลุ่มงาน`
+- กลุ่มงาน must be one of: DK, Hoop, JJ, อื่นๆ
+
+Database ID: `2b7a36ce-3bdb-81c4-905e-cea1ddef14a5`
+
+```python
+import json, urllib.request, urllib.error, os, pathlib
+
+env_file = pathlib.Path("/home/dk/.hermes/.env")
+for line in env_file.read_text().split("\n"):
+    if "=" in line and not line.startswith("#"):
+        k, v = line.strip().split("=", 1)
+        os.environ[k] = v
+
+NOTION_KEY = os.environ.get("NOTION_API_KEY")
+DATABASE_ID = "2b7a36ce-3bdb-81c4-905e-cea1ddef14a5"
+
+def create_card(name, team):
+    url = "https://api.notion.com/v1/pages"
+    payload = {
+        "parent": {"database_id": DATABASE_ID},
+        "properties": {
+            "Name": {"title": [{"text": {"content": name}}]},
+            "กลุ่มงาน": {"select": {"name": team}},
+            "สถานะ": {"status": {"name": "To Do"}}
+        }
+    }
+    data = json.dumps(payload).encode()
+    req = urllib.request.Request(url, data=data, headers={
+        "Authorization": f"Bearer {NOTION_KEY}",
+        "Notion-Version": "2025-09-03",
+        "Content-Type": "application/json"
+    })
+    res = urllib.request.urlopen(req)
+    return json.loads(res.read())
+
+# Usage
+# parts = "CC/VFX_Test/JJ".split("/")  → ["CC", "VFX_Test", "JJ"]
+# name = parts[1].strip()
+# team = parts[2].strip()
+# result = create_card(name, team)
+```
+
+## Workflow Rules (Card Status Transitions)
+
+### Rule 1: Parent Card Must Be In Progress
+ย้ายไป Working ได้ต่อเมื่อ card แม่ (parent) อยู่ใน In Progress แล้วเท่านั้น
+- ถ้า parent เป็นสถานะอื่น → reject / แจ้ง error
+
+### Rule 2: No Direct To Do → Working (with Auto-Move Exception)
+ห้ามเลื่อน Card จาก To Do ไป Working โดยตรง — ต้องผ่าน In Progress ก่อนเท่านั้น
+- **Exception:** ถ้ากำลังอยู่ใน In Progress และ `เวลาเริ่ม` ถึงแล้ว → ย้ายเป็น Working ได้เลย
+- Valid path: To Do → In Progress → Working (manual or auto when start_time is due)
+
+### Rule 3: No Auto-Move from In Review
+ห้ามย้าย Card จาก In Review เป็น Working ทั้ง manual และ auto
+- In Review รอ review อยู่ → ต้องรอ review เสร็จก่อนถึงจะย้ายได้
+
+### Valid Status Flow
+```
+To Do → In Progress → Working → Done
+         (optional, can go back)
+
+Auto-move condition:
+  In Progress + current_time >= เวลาเริ่ม → Working (automatic)
+  [In Review: never auto-move, never manual direct to Working]
+```
+
+## Update Deadline and Start Time
+
+To set `วันครบกำหนด` (deadline) and `เวลาเริ่ม` (start time) on a card:
+
+```python
+def update_card_time(page_id, deadline=None, start_time=None):
+    url = f"https://api.notion.com/v1/pages/{page_id}"
+    props = {}
+    if deadline:
+        props["วันครบกำหนด"] = {"date": {"start": deadline}}
+    if start_time:
+        props["เวลาเริ่ม"] = {"date": {"start": start_time}}
+    payload = {"properties": props}
+    data = json.dumps(payload).encode()
+    req = urllib.request.Request(url, data=data, method="PATCH", headers={
+        "Authorization": f"Bearer {NOTION_KEY}",
+        "Notion-Version": "2025-09-03",
+        "Content-Type": "application/json"
+    })
+    urllib.request.urlopen(req)
+
+# deadline format: "2026-05-27"
+# start_time format: "2026-05-27T10:30:00.000+07:00"
+```
+
+## Notion IDs (Reference)
+
+| Object | ID |
+|--------|-----|
+| Data Source (MainData) | `2b7a36ce-3bdb-8196-87a0-000b7f105469` |
+| Database (cards) | `2b7a36ce-3bdb-81c4-905e-cea1ddef14a5` |
+| Parent Page | `2b7a36ce-3bdb-804b-85d8-eb8a4855f3aa` |"
