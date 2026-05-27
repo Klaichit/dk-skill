@@ -1,7 +1,7 @@
 ---
 name: job-is-your-life
 description: "Notion board status reporter + card management for 'Job is your life' database — queries MainData, reports status, creates cards, manages deadlines."
-version: 1.5.0
+version: 1.6.0
 author: DK
 license: MIT
 platforms: [linux, macos, windows]
